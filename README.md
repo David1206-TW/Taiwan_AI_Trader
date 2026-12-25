@@ -1,12 +1,12 @@
 # 台股研究室
 
-**行情 2026-12-24**　｜　台北時間 2026-12-25 12:01 檢查
+**行情 2026-12-24**　｜　台北時間 2026-12-25 12:56 檢查
 
 上市 1084、上櫃 871 · 有行情 1955 檔 · 可計算 1946 檔 · 首次選出 **109 檔**
 
 一年內有行情 2005 檔，曾出現訊號 1935 檔。代號篩選不等同完整掛牌名冊。
 
-[手動補跑及狀態](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/workflows/daily.yml) · [本次執行](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/runs/51721128961) · [原始預測](signals/2026-12-24.csv) · [歷史結果](outcomes/) · [一年回測](daily/2026-12-24.md)
+[手動補跑及狀態](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/workflows/daily.yml) · [本次執行](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/runs/51727974290) · [原始預測](signals/2026-12-24.csv) · [歷史結果](outcomes/) · [一年回測](daily/2026-12-24.md)
 
 ### 前瞻追蹤
 
