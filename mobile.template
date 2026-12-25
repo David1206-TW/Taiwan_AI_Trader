@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>台股研究室｜互動預覽</title>
+<style>
+*{box-sizing:border-box}body{background:#f0f4f6;color:#102f38;font:15px/1.6 system-ui;margin:0}main{max-width:580px;margin:auto;padding:20px 14px 54px}header{background:#103441;color:white;border-radius:22px;padding:20px}small{color:#57717a}header small{color:#93e7d4}h1,h2,p{margin:4px 0}h2{font-size:21px}nav,section{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}button,select,input{font:inherit;color:inherit;border:0;border-radius:12px;background:white;padding:12px;width:100%;cursor:pointer}button.active{background:#096e63;color:white}article,section div,details{padding:15px;background:white;border-radius:15px;margin:9px 0}section div{margin:0}strong{display:block;font-size:23px}b{color:#077567}aside{display:flex;justify-content:space-between;align-items:center}article button{background:#e4f4ef;color:#065b51;width:auto}progress{accent-color:#08796d;width:100%;height:9px}svg{width:100%}label{display:block;margin:12px 0}summary{cursor:pointer}input{accent-color:#08796d}hr{border:0;border-top:1px solid #edf1f2}
+</style><main><header><small>MODEL A　 /　模擬資料 · 非實績</small><h1>台股研究室</h1>量縮黑 K 回測五日線　·　2025/12/31</header>
+<nav></nav><div id="view"></div><details><summary>策略與計算方式</summary>MA5 > MA10 > MA20 且皆上揚，收黑、成交量低於前五日均量、收盤距 MA5 ±2% 內。次日開盤進場，最長 5 日，停利 10%、停損 5%，同日先計停損，跳空按開盤價。每筆扣 0.5% 成本，訊號獨立計算，可重疊。此預覽使用固定模擬資料，完整程式可匯入 CSV 及調整參數。</details></main>
+<script>
+const stocks=__DATA__,trades=__TRADES__,test=__TEST__,p=x=>x==null?'—':(100*x).toFixed(2)+'%',avg=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:null,stats=a=>'<section>'+[['完成筆數',a.length],['勝率',p(avg(a.map(x=>+(x.淨報酬>0))))],['平均淨報酬',p(avg(a.map(x=>x.淨報酬)))],['最差單筆',a.length?p(Math.min(...a.map(x=>x.淨報酬))):'—']].map(([t,v])=>'<div><small>'+t+'</small><strong>'+v+'</strong></div>').join('')+'</section>',row=(k,v)=>'<aside>'+k+'<b>'+v+'</b></aside>',nav=document.querySelector('nav'),view=document.querySelector('#view')
+let id=0
+function show(i,j=id){
+id=j;nav.innerHTML=['策略選股','個股診斷','策略回測','模型績效驗證'].map((t,k)=>'<button class="'+(k==i?'active':'')+'" onclick="show('+k+')">'+t+'</button>').join('')
+scrollTo(0,0)
+if(i==0){
+let a=stocks.filter(x=>x.符合)
+view.innerHTML='<h2>符合策略 '+a.length+' / '+stocks.length+' 檔</h2><small>全數評分 · 雙模型平均分數，未經機率校準</small>'+a.map(x=>'<article><aside><div><b>'+x.code+'</b>　'+x.close.toFixed(2)+'<br><small>量比 '+x.量比.toFixed(2)+'　距 MA5 '+p(x.距五日線)+'</small></div><button onclick="show(1,'+stocks.indexOf(x)+')">診斷 ›</button></aside><progress max="1" value="'+x.模型分數+'"></progress>'+row('模型分數',p(x.模型分數))+'</article>').join('')
+}else if(i==1){
+let x=stocks[j],a=x.series,m=Math.min(...a),r=Math.max(...a)-m
+view.innerHTML='<select onchange="show(1,+this.value)">'+stocks.map((z,k)=>'<option value="'+k+'" '+(k==j?'selected':'')+'>'+z.code+'</option>').join('')+'</select><article>'+row(x.符合?'符合策略':'未符合','收盤 '+x.close.toFixed(2))+'<small>近 45 筆收盤價</small><svg viewBox="0 0 300 100"><polyline fill="none" stroke="#088378" stroke-width="2" points="'+a.map((v,k)=>[k*6.8,95-90*(v-m)/r].join(',')).join(' ')+'"/></svg>'+['多頭排列','均線上揚','黑K','量縮','回測'].map(k=>row(k,x[k]?'通過':'未通過')).join('')+'<hr>'+row('距 MA5',p(x.距五日線))+row('量比',x.量比.toFixed(2))+'</article>歷史訊號'+stats(trades.filter(z=>z.code==x.code))
+}else if(i==2){
+view.innerHTML='<h2>策略回測</h2><label>依訊號年度篩選<select onchange="back(this.value)"><option value="">全部年度</option><option>2024</option><option>2025</option></select></label><div id="res"></div>';back('')
+}else{
+view.innerHTML='<h2>樣本外驗證</h2><small>2025/07/09 起 · 訓練 570 筆 · 僅統計已出場訊號</small>'+stats(test)+'<label>分類門檻 <b id="cut"></b><input type="range" min="0" max="100" step="5" value="50" oninput="score(this.value)"></label><div id="res"></div>';score(50)
+}}
+function back(y){let a=trades.filter(z=>z.date.startsWith(y));document.querySelector('#res').innerHTML=stats(a)+'<article>'+['停利','停損','跳空','到期'].map(k=>row(k,a.filter(z=>z.原因==k).length+' 筆')).join('')+'</article><details><summary>逐筆明細</summary>'+a.slice().reverse().map(z=>row(z.date+'　'+z.code,p(z.淨報酬))).join('')+'</details>'}
+function score(t){document.querySelector('#cut').textContent=t+'%';document.querySelector('#res').innerHTML=['模型分數','LightGBM','XGBoost'].map(k=>{let a=test.filter(z=>z[k]>=t/100);return '<article><h2>'+(k=='模型分數'?'雙模型平均':k)+'</h2>'+row('全樣本準確率',p(avg(test.map(z=>+((z[k]>=t/100)==(z.淨報酬>0))))))+row('達門檻',a.length+' 筆')+row('達門檻勝率',p(avg(a.map(z=>+(z.淨報酬>0)))))+'</article>'}).join('')}
+show(0)
+</script></html>
