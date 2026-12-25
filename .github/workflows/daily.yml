@@ -1,4 +1,4 @@
-name: 台股研究室 · 上市上櫃歷史回測
+name: 台股研究室 · 滾動一年上市上櫃回測
 on:
   workflow_dispatch:
 permissions:
@@ -35,10 +35,53 @@ jobs:
           out.mkdir(exist_ok=True)
           archive = Path('market/data/official')
           source = subprocess.check_output(['git','-C','market','rev-parse','HEAD'], text=True).strip()
+          import zipfile, io, csv, hashlib, concurrent.futures, datetime as dt
+          from zoneinfo import ZoneInfo
+          now = pd.Timestamp.now(tz='Asia/Taipei').normalize().tz_localize(None)
+          min_day = (now - pd.DateOffset(years=1) - pd.Timedelta(days=75)).strftime('%Y-%m-%d')
+          limit = now.strftime('%Y-%m-%d')
+          release = 'https://github.com/yukishirotsubasa/tw-stock-data-release'
+          def fetch(url):
+              return subprocess.check_output(['curl','--fail','-sSL','--retry','3','--max-time','90',url])
+          meta = json.loads(fetch('https://api.github.com/repos/yukishirotsubasa/tw-stock-data-release/releases/tags/daily-close-csv'))
+          assets = []
+          for item in meta['assets']:
+              match = re.fullmatch(r'(yearly|weekly)_(\d{4})(?:_W(\d+))?\.zip', item['name'])
+              if match and int(min_day[:4]) <= int(match[2]) <= now.year:
+                  assets.append(item)
+          assert assets, '找不到年度或週資料包'
+          print('歷史檔案數',len(assets), flush=True)
+          def unpack(item):
+              payload = fetch(release+'/releases/download/daily-close-csv/'+item['name'])
+              digest = 'sha256:'+hashlib.sha256(payload).hexdigest()
+              if item.get('digest') and digest!=item['digest']:
+                  raise ValueError(item['name'])
+              records = []
+              with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                  for filename in z.namelist():
+                      if not filename.lower().endswith('.csv'): continue
+                      label = filename.lower()
+                      market = 'tpex' if 'tpex' in label or 'otc' in label else 'twse' if 'twse' in label or 'tse' in label else 'csv'
+                      with z.open(filename) as src:
+                          for row in csv.DictReader(io.TextIOWrapper(src,encoding='utf-8-sig')):
+                              key = row['date'].replace('-','').replace('/','')
+                              date = key[:4]+'-'+key[4:6]+'-'+key[6:8]
+                              code = row['code'].strip()
+                              if not min_day <= date <= limit or not re.fullmatch('[1-9][0-9]{3}',code) or code.startswith('91'): continue
+                              records.append([date,code,*[row[k].replace(',','') for k in cols[2:]],market])
+              print(item['name'],len(records),flush=True)
+              return records, digest
+          csvrows=[]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, (out/'sources.txt').open('w') as log:
+              for item,(batch,digest) in zip(assets,pool.map(unpack,assets)):
+                  print(item['name'],digest,file=log)
+                  csvrows.extend(batch)
+              print('tw-chip-open-data',source,file=log)
+          
           rows = []
           for market in ('twse','tpex'):
               for path in sorted((archive / ('price_'+market)).glob('????-??-??.json')):
-                  if path.stem < '2026-07-27':
+                  if not min_day <= path.stem <= limit:
                       continue
                   doc = json.loads(path.read_text())
                   if doc['trade_date'] != path.stem or doc['kind'] != 'price_'+market:
@@ -49,25 +92,53 @@ jobs:
                           rows.append([path.stem,code,*[values[k] for k in fields],market])
           if not rows:
               raise RuntimeError('無真實行情，停止執行')
-          raw = pd.DataFrame(rows, columns=cols+['market'])
-          coverage = raw.groupby(['date','market']).size().unstack(fill_value=0)[['twse','tpex']]
+          def clean_frame(records):
+              frame=pd.DataFrame(records,columns=cols+['market'])
+              for k in cols[2:]: frame[k]=pd.to_numeric(frame[k],errors='coerce')
+              keep=(frame[cols[2:]]>0).all(axis=1)&(frame.high>=frame[['open','low','close']].max(axis=1))&(frame.low<=frame[['open','close']].min(axis=1))
+              print('invalid',len(frame)-keep.sum())
+              return frame.loc[keep].drop_duplicates(['date','code'],keep='last')
+          hist=clean_frame(csvrows)
+          latest_frame=clean_frame(rows)
+          # Use the original JSON for overlapping symbols. Keep supplemental CSV for missing bars.
+          keys=['date','code']
+          both=hist.merge(latest_frame,on=keys,suffixes=('_csv','_json'))
+          if len(both):
+              print('matched closes',len(both),'disagreements',(~np.isclose(both.close_csv,both.close_json)).sum())
+              if np.isclose(both.close_csv,both.close_json).mean()<.97: raise ValueError('來源價格落差過大')
+              ratio=(both.volume_json/both.volume_csv).median()
+              if ratio>500: hist.volume=hist.volume*1000
+              elif ratio<.002: hist.volume=hist.volume/1000
+              elif not .5<ratio<2: raise ValueError('成交量單位不一致')
+          raw=pd.concat([hist,latest_frame],ignore_index=True).drop_duplicates(keys,keep='last')
+          known=raw[raw.market!='csv'].sort_values('date').drop_duplicates('code').set_index('code').market
+          missing=raw.market=='csv'
+          raw.loc[missing,'market']=raw.loc[missing,'code'].map(known).fillna('unknown')
+          coverage=raw.groupby(['date','market']).size().unstack(fill_value=0)
+          complete=coverage[(coverage.twse>=900)&(coverage.tpex>=700)]
+          last=complete.index.max()
+          start=(pd.Timestamp(last)-pd.DateOffset(years=1)+pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+          coverage=coverage.loc[start:last]
           coverage.to_csv(out/'coverage.csv')
-          last = coverage[(coverage.twse>0)&(coverage.tpex>0)].index.max()
-          raw = raw[raw.date<=last].sort_values(['code','date']).reset_index(drop=True)
-          d = prepare(raw)
-          d['market'] = raw.market
-          days = pd.DatetimeIndex(sorted(d.date.unique()))
-          if len(days)<45 or d.code.nunique()<1500:
-              raise RuntimeError('歷史行情覆蓋不足')
-          cut = days[int(.7*len(days))]
+          raw=raw[raw.date<=last].sort_values(keys[::-1]).reset_index(drop=True)
+          d=prepare(raw)
+          d['market']=raw.market
+          days=pd.DatetimeIndex(sorted(d.date.unique()))
+          period=days[days>=pd.Timestamp(start)]
+          print('window',start,last,len(period),coverage.min().to_dict())
+          if len(period)<225 or (period[-1]-period[0]).days<355 or len(days)-len(period)<20 or (now-period[-1]).days>14:
+              raise RuntimeError('一年覆蓋或預熱不足，或資料過舊')
+          cut=period[int(.7*len(period))]
           d['day'] = days.get_indexer(d.date)
           g = d.groupby('code')
           d['jump'] = d.當日漲幅.abs().gt(.105).astype(int)
           d['連續21日'] = d.day-g.day.shift(20)==20
           d['符合'] &= g.jump.rolling(20).sum().droplevel(0)==0
+          d['符合'] &= d.date>=pd.Timestamp(start)
+          window=d[d.date>=pd.Timestamp(start)]
           latest = d[(d.date==days[-1]) & d.符合]
           summary = ['## 台股研究室 · Model A 歷史回測',
-              f'{days[0]:%Y-%m-%d} 至 {last}，共 {len(days)} 個行情日、{d.code.nunique()} 個代號、{len(d):,} 筆日線。最近共同資料日符合策略 {len(latest)} 檔。',
+              f'{start} 至 {last}，共 {len(period)} 個行情日、{window.code.nunique()} 個代號、{len(window):,} 筆日線。最近共同資料日符合策略 {len(latest)} 檔。',
               f'截至共同資料日，單邊缺檔日數為上市 {int((coverage.loc[:last].twse==0).sum())}、上櫃 {int((coverage.loc[:last].tpex==0).sum())}。兩市場同時缺檔無法識別。',
               f'樣本外自 {cut:%Y-%m-%d} 起，訓練僅用此前出場的訊號。',
               '次日開盤進場，停利 10%、停損 5%、成本 0.5%。交易獨立，可重疊，未計除權息調整。',
@@ -106,7 +177,7 @@ jobs:
           for _,r in candidates.iterrows():
               score = '訓練不足' if pd.isna(r.模型分數) else f'{r.模型分數:.2%}'
               summary.append(f'|{r.code}|{r.market}|{r.close:.2f}|{score}|')
-          summary += ['', f'資料來源為臺灣證券交易所與證券櫃檯買賣中心，由 [tw-chip-open-data](https://github.com/88jiayu/tw-chip-open-data/tree/{source}) 彙整。模型分數未校準。']
+          summary += ['', f'資料來源為臺灣證券交易所與證券櫃檯買賣中心，由 [TW Stock Data Release](https://github.com/yukishirotsubasa/tw-stock-data-release/releases/tag/daily-close-csv) 及 [tw-chip-open-data](https://github.com/88jiayu/tw-chip-open-data/tree/{source}) 彙整。模型分數未校準。']
           report = '\n\n'.join(summary).replace('|\n\n|','|\n|')
           (out/'report.md').write_text(report)
           Path(os.environ['GITHUB_STEP_SUMMARY']).write_text(report)
@@ -114,7 +185,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v6
         with:
-          name: taiwan-backtest
+          name: taiwan-backtest-1y
           path: reports/
           if-no-files-found: error
           retention-days: 30
