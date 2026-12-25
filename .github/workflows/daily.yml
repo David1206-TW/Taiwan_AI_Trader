@@ -115,15 +115,42 @@ jobs:
           missing=raw.market=='csv'
           raw.loc[missing,'market']=raw.loc[missing,'code'].map(known).fillna('unknown')
           coverage=raw.groupby(['date','market']).size().unstack(fill_value=0)
+          partial=coverage[(coverage.twse<900)&(coverage.tpex>=700)]
+          for day in partial.index:
+              print('Partial TWSE',day,coverage.loc[day].to_dict(),flush=True)
+              try:
+                  addr='https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date='+day.replace('-','')+'&type=ALLBUT0999&response=json'
+                  payload=json.loads(subprocess.check_output(['curl','--fail','-sSL','--retry','1','--max-time','20',addr]))
+                  assert payload.get('date')==day.replace('-','') and payload['stat']=='OK'
+                  table=next(x for x in payload['tables'] if '證券代號' in x.get('fields',[]) and '開盤價' in x['fields'])
+                  ids=[table['fields'].index(k) for k in ['證券代號','開盤價','最高價','最低價','收盤價','成交股數']]
+                  fill=[]
+                  for record in table['data']:
+                      code,*vals=[str(record[i]).replace(',','').strip() for i in ids]
+                      if re.fullmatch('[1-9][0-9]{3}',code) and not code.startswith('91'):
+                          fill.append([day,code,*vals,'twse'])
+                  extra=clean_frame(fill)
+                  if len(extra)>=900:
+                      raw=pd.concat([raw,extra],ignore_index=True).drop_duplicates(keys,keep='last')
+                      with (out/'sources.txt').open('a') as log: print(addr,file=log)
+                      print('Recovered',day,len(extra))
+              except Exception as exc:
+                  print('TWSE supplement unavailable',day,type(exc).__name__)
+          coverage=raw.groupby(['date','market']).size().unstack(fill_value=0)
           complete=coverage[(coverage.twse>=900)&(coverage.tpex>=700)]
           last=complete.index.max()
           start=(pd.Timestamp(last)-pd.DateOffset(years=1)+pd.Timedelta(days=1)).strftime('%Y-%m-%d')
           coverage=coverage.loc[start:last]
+          coverage['TWSE_OK']=coverage.twse>=900
+          coverage['TPEX_OK']=coverage.tpex>=700
+          print('partial dates',coverage[~(coverage.TWSE_OK&coverage.TPEX_OK)].index.tolist())
           coverage.to_csv(out/'coverage.csv')
+          calendar=raw.loc[raw.date<=last,'date'].unique()
+          raw=raw[~((raw.market=='twse') & raw.date.isin(coverage.index[~coverage.TWSE_OK])) & ~((raw.market=='tpex') & raw.date.isin(coverage.index[~coverage.TPEX_OK]))]
           raw=raw[raw.date<=last].sort_values(keys[::-1]).reset_index(drop=True)
           d=prepare(raw)
           d['market']=raw.market
-          days=pd.DatetimeIndex(sorted(d.date.unique()))
+          days=pd.DatetimeIndex(sorted(pd.to_datetime(calendar)))
           period=days[days>=pd.Timestamp(start)]
           print('window',start,last,len(period),coverage.min().to_dict())
           if len(period)<225 or (period[-1]-period[0]).days<355 or len(days)-len(period)<20 or (now-period[-1]).days>14:
@@ -139,7 +166,8 @@ jobs:
           latest = d[(d.date==days[-1]) & d.符合]
           summary = ['## 台股研究室 · Model A 歷史回測',
               f'{start} 至 {last}，共 {len(period)} 個行情日、{window.code.nunique()} 個代號、{len(window):,} 筆日線。最近共同資料日符合策略 {len(latest)} 檔。',
-              f'截至共同資料日，單邊缺檔日數為上市 {int((coverage.loc[:last].twse==0).sum())}、上櫃 {int((coverage.loc[:last].tpex==0).sum())}。兩市場同時缺檔無法識別。',
+              f'上市低於 900 檔 {int((~coverage.TWSE_OK).sum())} 日，上櫃低於 700 檔 {int((~coverage.TPEX_OK).sum())} 日。已排除不足的市場當日資料，兩市場同時缺檔無法識別。',
+              '異常日期 ' + (', '.join(coverage.index[~(coverage.TWSE_OK&coverage.TPEX_OK)]) or '無'),
               f'樣本外自 {cut:%Y-%m-%d} 起，訓練僅用此前出場的訊號。',
               '次日開盤進場，停利 10%、停損 5%、成本 0.5%。交易獨立，可重疊，未計除權息調整。',
               '僅取非 0 開頭四位數代號並排除 91 開頭。均線按可用日線計算。前 20 筆或持有窗口遇漲跌超過 10.5%，以及後續交易日不完整者排除，可能有樣本偏差。',
