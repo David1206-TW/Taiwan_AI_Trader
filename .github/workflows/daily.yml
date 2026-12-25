@@ -1,19 +1,32 @@
-name: 台股研究室 · 滾動一年上市上櫃回測
+name: 台股研究室 · 每日掃描與一年回測
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '35 7 * * 1-5'
+    - cron: '15 11 * * 1-5'
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: daily-analysis
   cancel-in-progress: false
 jobs:
   analysis:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
-          persist-credentials: false
+          persist-credentials: true
+      - name: 開啟私人追蹤分支
+        run: |
+          set -euo pipefail
+          if git ls-remote --heads origin refs/heads/signals | grep -q refs/heads/signals; then
+            git fetch --depth=1 origin refs/heads/signals
+            git worktree add --detach ledger FETCH_HEAD
+          else
+            git worktree add --orphan -b signals ledger
+          fi
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -114,6 +127,8 @@ jobs:
           known=raw[raw.market!='csv'].sort_values('date').drop_duplicates('code').set_index('code').market
           missing=raw.market=='csv'
           raw.loc[missing,'market']=raw.loc[missing,'code'].map(known).fillna('unknown')
+          import p0
+          raw=p0.supplement(raw,fetch,clean_frame,min_day,limit)
           coverage=raw.groupby(['date','market']).size().unstack(fill_value=0)
           partial=coverage[(coverage.twse<900)&(coverage.tpex>=700)]
           for day in partial.index:
@@ -139,6 +154,8 @@ jobs:
           coverage=raw.groupby(['date','market']).size().unstack(fill_value=0)
           complete=coverage[(coverage.twse>=900)&(coverage.tpex>=700)]
           last=complete.index.max()
+          if coverage.index.max()!=last:
+              raise ValueError('上市或上櫃最新資料不齊，保留上一次成功報告')
           start=(pd.Timestamp(last)-pd.DateOffset(years=1)+pd.Timedelta(days=1)).strftime('%Y-%m-%d')
           coverage=coverage.loc[start:last]
           coverage['TWSE_OK']=coverage.twse>=900
@@ -208,12 +225,21 @@ jobs:
           summary += ['', f'資料來源為臺灣證券交易所與證券櫃檯買賣中心，由 [TW Stock Data Release](https://github.com/yukishirotsubasa/tw-stock-data-release/releases/tag/daily-close-csv) 及 [tw-chip-open-data](https://github.com/88jiayu/tw-chip-open-data/tree/{source}) 彙整。模型分數未校準。']
           report = '\n\n'.join(summary).replace('|\n\n|','|\n|')
           (out/'report.md').write_text(report)
-          Path(os.environ['GITHUB_STEP_SUMMARY']).write_text(report)
+          dashboard=p0.audit(d,window,coverage,last,raw,results,out,report,source)
+          Path(os.environ['GITHUB_STEP_SUMMARY']).write_text(dashboard+'\n\n'+report)
           print('報告已完成', last)
           PY
+      - name: 僅更新私人 signals 分支，保留每日首次預測
+        run: |
+          set -euo pipefail
+          git -C ledger add README.md scan.csv stocks.csv signals quotes outcomes daily
+          if ! git -C ledger diff --cached --quiet; then
+            git -C ledger -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Daily scan and forward check $GITHUB_RUN_ID"
+            git push origin "$(git -C ledger rev-parse HEAD):refs/heads/signals"
+          fi
       - uses: actions/upload-artifact@v6
         with:
           name: taiwan-backtest-1y
           path: reports/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
