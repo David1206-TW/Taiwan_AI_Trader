@@ -1,4 +1,4 @@
-name: 台股研究室 · 手動補跑（模擬）
+name: 台股研究室 · 上市上櫃歷史回測
 on:
   workflow_dispatch:
 permissions:
@@ -9,32 +9,112 @@ concurrency:
 jobs:
   analysis:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
-      - name: 安裝套件
+      - name: 安裝量化分析套件
         run: python -m pip install -r requirements.txt
-      - name: 重新計算全部候選股、回測與樣本外驗證
+      - name: 下載上市櫃日線存檔（僅讀取 JSON）
         run: |
-          python check.py
-          python preview.py
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          from preview import a, t, v
-          print('## 模擬資料 · 非實盤')
-          print(f'選股 {len(a)} 檔，完成回測 {len(t)} 筆，樣本外 {len(v)} 筆。')
-          print('\n|代碼|雙模型平均分數|\n|---|---:|')
-          for row in a.itertuples():
-              print(f'|{row.code}|{row.模型分數:.2%}|')
+          git clone --depth=1 --no-tags --branch main https://github.com/88jiayu/tw-chip-open-data.git market
+          git -C market rev-parse HEAD
+      - name: 量縮黑 K 策略回測與雙模型樣本外驗證
+        run: |
+          python - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          from engine import prepare, trades, predict, cols, pd, np
+          
+          out = Path('reports')
+          out.mkdir(exist_ok=True)
+          archive = Path('market/data/official')
+          source = subprocess.check_output(['git','-C','market','rev-parse','HEAD'], text=True).strip()
+          rows = []
+          for market in ('twse','tpex'):
+              for path in sorted((archive / ('price_'+market)).glob('????-??-??.json')):
+                  if path.stem < '2026-07-27':
+                      continue
+                  doc = json.loads(path.read_text())
+                  if doc['trade_date'] != path.stem or doc['kind'] != 'price_'+market:
+                      raise ValueError(path)
+                  fields = [doc['fields'].index(k) for k in ('open','high','low','close','volume_shares')]
+                  for code,values in doc['rows'].items():
+                      if re.fullmatch('[1-9][0-9]{3}', code) and not code.startswith('91'):
+                          rows.append([path.stem,code,*[values[k] for k in fields],market])
+          if not rows:
+              raise RuntimeError('無真實行情，停止執行')
+          raw = pd.DataFrame(rows, columns=cols+['market'])
+          coverage = raw.groupby(['date','market']).size().unstack(fill_value=0)[['twse','tpex']]
+          coverage.to_csv(out/'coverage.csv')
+          last = coverage[(coverage.twse>0)&(coverage.tpex>0)].index.max()
+          raw = raw[raw.date<=last].sort_values(['code','date']).reset_index(drop=True)
+          d = prepare(raw)
+          d['market'] = raw.market
+          days = pd.DatetimeIndex(sorted(d.date.unique()))
+          if len(days)<45 or d.code.nunique()<1500:
+              raise RuntimeError('歷史行情覆蓋不足')
+          cut = days[int(.7*len(days))]
+          d['day'] = days.get_indexer(d.date)
+          g = d.groupby('code')
+          d['jump'] = d.當日漲幅.abs().gt(.105).astype(int)
+          d['連續21日'] = d.day-g.day.shift(20)==20
+          d['符合'] &= g.jump.rolling(20).sum().droplevel(0)==0
+          latest = d[(d.date==days[-1]) & d.符合]
+          summary = ['## 台股研究室 · Model A 歷史回測',
+              f'{days[0]:%Y-%m-%d} 至 {last}，共 {len(days)} 個行情日、{d.code.nunique()} 個代號、{len(d):,} 筆日線。最近共同資料日符合策略 {len(latest)} 檔。',
+              f'截至共同資料日，單邊缺檔日數為上市 {int((coverage.loc[:last].twse==0).sum())}、上櫃 {int((coverage.loc[:last].tpex==0).sum())}。兩市場同時缺檔無法識別。',
+              f'樣本外自 {cut:%Y-%m-%d} 起，訓練僅用此前出場的訊號。',
+              '次日開盤進場，停利 10%、停損 5%、成本 0.5%。交易獨立，可重疊，未計除權息調整。',
+              '僅取非 0 開頭四位數代號並排除 91 開頭。均線按可用日線計算。前 20 筆或持有窗口遇漲跌超過 10.5%，以及後續交易日不完整者排除，可能有樣本偏差。',
+              '### 策略與模型表現\n\n|最長天數|樣本|筆數|勝率|平均淨報酬|\n|---|---|---:|---:|---:|']
+          results = {}
+          def metrics(h, title, frame):
+              r = frame.淨報酬
+              stats = f'{(r>0).mean():.2%}|{r.mean():.2%}' if len(r) else '—|—'
+              summary.append(f'|{h}|{title}|{len(r)}|{stats}|')
+          for h in (5,10,20):
+              full = g.day.shift(-h)-d.day==h
+              clean = g.jump.rolling(h).sum().droplevel(0).groupby(d.code).shift(-h)==0
+              eligible = d.符合 & full & clean
+              t = trades(d,h,.10,.05,.005)
+              t = t.loc[eligible.loc[t.index]]
+              assert len(t)==eligible.sum() and (t.進場日==days[t.day+1]).all()
+              train = t[t.出場日<cut]
+              test = predict(train,t[t.date>=cut])
+              scored = predict(t[t.出場日<days[-1]],latest)
+              assert len(scored)==len(latest)
+              scored.to_csv(out/f'candidates_{h}d.csv',index=False,encoding='utf-8-sig')
+              detail = t.join(test[['LightGBM','XGBoost','模型分數']])
+              detail['區段'] = np.select([detail.date>=cut,detail.出場日<cut],['樣本外','訓練'],'跨期')
+              detail.to_csv(out/f'trades_{h}d.csv',index=False,encoding='utf-8-sig')
+              results[h] = t
+              metrics(h,'全部有效訊號',t)
+              metrics(h,'樣本外全部',test)
+              metrics(h,'樣本外雙模型平均 ≥ 50%',test[test.模型分數>=.5])
+              if h==5:
+                  candidates = scored
+          common = results[20].index
+          for h,t in results.items():
+              metrics(h,'三組共同訊號',t.loc[common])
+          summary += ['', '### 最近共同資料日全部候選股（5 日模型）', '|代碼|市場|收盤|雙模型分數|\n|---|---|---:|---:|']
+          for _,r in candidates.iterrows():
+              score = '訓練不足' if pd.isna(r.模型分數) else f'{r.模型分數:.2%}'
+              summary.append(f'|{r.code}|{r.market}|{r.close:.2f}|{score}|')
+          summary += ['', f'資料來源為臺灣證券交易所與證券櫃檯買賣中心，由 [tw-chip-open-data](https://github.com/88jiayu/tw-chip-open-data/tree/{source}) 彙整。模型分數未校準。']
+          report = '\n\n'.join(summary).replace('|\n\n|','|\n|')
+          (out/'report.md').write_text(report)
+          Path(os.environ['GITHUB_STEP_SUMMARY']).write_text(report)
+          print('報告已完成', last)
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: mobile-demo
-          path: index.html
+          name: taiwan-backtest
+          path: reports/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
