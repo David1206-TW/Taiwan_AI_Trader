@@ -121,11 +121,26 @@ def audit(d,window,coverage,last,raw,results,out,report,source):
           '### 前瞻追蹤',f'已記錄 {len(charts)} 個有訊號的交易日，共 {len(all_rows)} 筆。缺少當時預測的日期 '+('、'.join(missed) or '無')+'。',
           '次日開盤至指定交易日收盤，扣 0.5% 成本，不設停損停利。未到期、缺價、事後補登不列入。未調整除權息。',
           '|期間|有效筆數|勝率|平均淨報酬|\n|---|---:|---:|---:|']
+    # Only show a same-day research summary for a completed Taiwan session.
+    if day.date() != clock.date() or clock.hour*60+clock.minute < 810:
+        brief=[f'> **尚無本次執行日的收盤排名**。下方為 {last} 歷史快照。請於交易日 15:35 或 19:15 排程後確認行情日期。']
+    else:
+        brief=[f'### {last} ｜ 5 日模型分數前五名']
+        ranked=frozen.copy()
+        ranked['模型分數5']=pd.to_numeric(ranked['模型分數5'],errors='coerce')
+        ranked=ranked[ranked['模型分數5'].between(0,1)].sort_values(['模型分數5','code'],ascending=[False,True]).head(5)
+        if ranked.empty:
+            brief.append('沒有符合策略的股票。' if frozen.empty else '候選股目前沒有有效的模型分數。')
+        else:
+            brief.extend(['僅比較符合策略的股票，依未校準分數排序。分數不是實際勝率。','|排名|代號|收盤|模型分數 (0–1)|\n|---:|---|---:|---:|'])
+            for pos,(_,row) in enumerate(ranked.iterrows(),1):
+                brief.append(f'|{pos}|{row.code}|{row.close:.2f}|{row.模型分數5:.4f}|')
+    text[2:2]=brief
     for n in periods:
         r=all_rows[f'D{n}'].dropna()
         line=f'{(r>0).mean():.1%}|{r.mean():+.2%}' if len(r) else '—|—'
         text.append(f'|D+{n}|{len(r)}|{line}|')
-    text+=['### 首次保存的候選股','按 5 日模型分數排序。分數未校準，不能當成保證勝率。','|代號|收盤|5 日|10 日|20 日|\n|---|---:|---:|---:|---:|']
+    text+=['### 首次保存的候選股（完整清單）','5 日模型使用策略出場條件，與上方固定持有 D+5 的統計不同。百分比為未校準分數。','|代號|收盤|5 日|10 日|20 日|\n|---|---:|---:|---:|---:|']
     for _,r in frozen.iterrows():
         sc=['—' if pd.isna(r['模型分數'+h]) else format(r['模型分數'+h],'.1%') for h in ('5','10','20')]
         text.append(f'|{r.code}|{r.close:.2f}|'+ '|'.join(sc)+'|')
