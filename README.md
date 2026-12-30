@@ -1,6 +1,6 @@
 # 台股研究室
 
-**行情 2026-12-30**　｜　台北時間 2026-12-30 20:34 檢查
+**行情 2026-12-30**　｜　台北時間 2026-12-30 23:31 檢查
 
 ### 2026-12-30 ｜ 5 日模型分數前五名
 
@@ -18,7 +18,7 @@
 
 一年內有行情 2008 檔，曾出現訊號 1940 檔。代號篩選不等同完整掛牌名冊。
 
-[手動補跑及狀態](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/workflows/daily.yml) · [本次執行](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/runs/52750903921) · [原始預測](signals/2026-12-30.csv) · [歷史結果](outcomes/) · [一年回測](daily/2026-12-30.md)
+[手動補跑及狀態](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/workflows/daily.yml) · [本次執行](https://github.com/David1206-TW/Taiwan_AI_Trader/actions/runs/52781268840) · [原始預測](signals/2026-12-30.csv) · [歷史結果](outcomes/) · [一年回測](daily/2026-12-30.md)
 
 ### 前瞻追蹤
 
