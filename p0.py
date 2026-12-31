@@ -40,6 +40,22 @@ def supplement(raw,fetch,clean_frame,minimum,limit):
 def save(frame,path):
     frame.to_csv(path,index=False,encoding='utf-8-sig',float_format='%.9g')
 
+def volume5(raw, last):
+    # Both exchanges supply shares. Use the same five sessions for all codes.
+    dates=sorted(raw.loc[raw.date<=last,'date'].unique())[-5:]
+    if len(dates)!=5:
+        raise ValueError('不足五個交易日')
+    v=raw[raw.date.isin(dates)].pivot(index='code',columns='date',values='volume')
+    shares=v.apply(pd.to_numeric,errors='coerce')
+    return shares.where(np.isfinite(shares) & (shares>=0)).sum(axis=1,min_count=5)/5000
+
+
+def liquid(frame, lots):
+    frame=frame.copy()
+    frame['五日均量張']=frame.code.map(lots)
+    return frame.loc[frame['五日均量張'].ge(1000)].copy()
+
+
 def audit(d,window,coverage,last,raw,results,out,report,source):
     day=pd.Timestamp(last)
     valid=window.MA20.notna() & window.groupby('code').cumcount().ge(0) & d.groupby('code').cumcount().reindex(window.index).ge(20)
@@ -60,6 +76,7 @@ def audit(d,window,coverage,last,raw,results,out,report,source):
         if coverage.loc[last,market]<.93*coverage[market].tail(21).median(): raise ValueError('市場覆蓋異常 '+market)
     quote=store/'quotes'/(last+'.csv')
     if not quote.exists(): save(raw[raw.date==last],quote)
+    lots=volume5(raw,last)
     target=store/'signals'/(last+'.csv')
     if not target.exists():
         picks=None
@@ -68,7 +85,8 @@ def audit(d,window,coverage,last,raw,results,out,report,source):
             if picks is None: picks=a[['date','market','close','MA5','MA10','MA20','量比']].copy()
             assert set(a.index)==set(picks.index)
             for col in ['LightGBM','XGBoost','模型分數']: picks[col+str(h)]=a[col]
-        assert len(picks)==scan.loc[day,'符合'] and picks.index.is_unique
+        picks=liquid(picks.reset_index(),lots).set_index('code')
+        assert picks.index.is_unique and len(picks)<=scan.loc[day,'符合']
         picks['created']=clock.isoformat()
         picks['version']=os.environ['GITHUB_SHA']
         picks['run']=run
@@ -77,6 +95,8 @@ def audit(d,window,coverage,last,raw,results,out,report,source):
         (store/'daily'/(last+'.md')).write_text(report)
     frozen=pd.read_csv(target,dtype={'code':str})
     assert frozen.code.is_unique
+    frozen=liquid(frozen,lots).sort_values('模型分數5',ascending=False,kind='stable')
+    save(frozen,store/'daily'/'latest_filtered.csv')
     # A result becomes eligible only when its frozen timestamp predates the next open.
     bars=d.set_index(['date','code']).sort_index()
     dates=pd.DatetimeIndex(sorted(d.date.unique()))
@@ -115,9 +135,9 @@ def audit(d,window,coverage,last,raw,results,out,report,source):
     lastscan=scan.loc[day]
     missed=[x.strftime('%Y-%m-%d') for x in dates if prior and x>=pd.Timestamp(prior[0].stem) and not (store/'signals'/(x.strftime('%Y-%m-%d')+'.csv')).exists()]
     text=['# 台股研究室',f'**行情 {last}**　｜　台北時間 {clock:%Y-%m-%d %H:%M} 檢查',
-          f'上市 {coverage.loc[last,"twse"]}、上櫃 {coverage.loc[last,"tpex"]} · 有行情 {lastscan.有行情} 檔 · 可計算 {lastscan.可計算} 檔 · 首次選出 **{len(frozen)} 檔**',
+          f'上市 {coverage.loc[last,"twse"]}、上櫃 {coverage.loc[last,"tpex"]} · 有行情 {lastscan.有行情} 檔 · 可計算 {lastscan.可計算} 檔 · 五日均量 ≥ 1,000 張 **{len(frozen)} 檔**',
           f'一年內有行情 {len(stats)} 檔，曾出現訊號 {int((stats.策略訊號>0).sum())} 檔。代號篩選不等同完整掛牌名冊。',
-          f'[手動補跑及狀態](https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/workflows/daily.yml) · [本次執行]({run}) · [原始預測](signals/{last}.csv) · [歷史結果](outcomes/) · [一年回測](daily/{last}.md)',
+          f'[手動補跑及狀態](https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/workflows/daily.yml) · [本次執行]({run}) · [篩選後 CSV](daily/latest_filtered.csv) · [原始快照](signals/{last}.csv) · [歷史結果](outcomes/) · [一年回測](daily/{last}.md)',
           '### 前瞻追蹤',f'已記錄 {len(charts)} 個有訊號的交易日，共 {len(all_rows)} 筆。缺少當時預測的日期 '+('、'.join(missed) or '無')+'。',
           '次日開盤至指定交易日收盤，扣 0.5% 成本，不設停損停利。未到期、缺價、事後補登不列入。未調整除權息。',
           '|期間|有效筆數|勝率|平均淨報酬|\n|---|---:|---:|---:|']
@@ -132,18 +152,18 @@ def audit(d,window,coverage,last,raw,results,out,report,source):
         if ranked.empty:
             brief.append('沒有符合策略的股票。' if frozen.empty else '候選股目前沒有有效的模型分數。')
         else:
-            brief.extend(['僅比較符合策略的股票，依未校準分數排序。分數不是實際勝率。','|排名|代號|收盤|模型分數 (0–1)|\n|---:|---|---:|---:|'])
+            brief.extend(['僅比較符合策略的股票，依未校準分數排序。分數不是實際勝率。','|排名|代號|收盤|五日均量(張)|模型分數 (0–1)|\n|---:|---|---:|---:|---:|'])
             for pos,(_,row) in enumerate(ranked.iterrows(),1):
-                brief.append(f'|{pos}|{row.code}|{row.close:.2f}|{row.模型分數5:.4f}|')
+                brief.append(f'|{pos}|{row.code}|{row.close:.2f}|{row.五日均量張:,.1f}|{row.模型分數5:.4f}|')
     text[2:2]=brief
     for n in periods:
         r=all_rows[f'D{n}'].dropna()
         line=f'{(r>0).mean():.1%}|{r.mean():+.2%}' if len(r) else '—|—'
         text.append(f'|D+{n}|{len(r)}|{line}|')
-    text+=['### 首次保存的候選股（完整清單）','5 日模型使用策略出場條件，與上方固定持有 D+5 的統計不同。百分比為未校準分數。','|代號|收盤|5 日|10 日|20 日|\n|---|---:|---:|---:|---:|']
+    text+=['### 候選股（五日均量至少 1,000 張）','5 日模型使用策略出場條件，與上方固定持有 D+5 的統計不同。百分比為未校準分數。','|代號|收盤|五日均量(張)|5 日|10 日|20 日|\n|---|---:|---:|---:|---:|---:|']
     for _,r in frozen.iterrows():
         sc=['—' if pd.isna(r['模型分數'+h]) else format(r['模型分數'+h],'.1%') for h in ('5','10','20')]
-        text.append(f'|{r.code}|{r.close:.2f}|'+ '|'.join(sc)+'|')
+        text.append(f'|{r.code}|{r.close:.2f}|{r.五日均量張:,.1f}|'+ '|'.join(sc)+'|')
     text+=['資料來自臺灣證券交易所、櫃買中心與歷史存檔。此頁保留最近一次成功更新，實際日期以頁首為準。']
     dashboard='\n\n'.join(text).replace('|\n\n|','|\n|')
     (store/'README.md').write_text(dashboard)
