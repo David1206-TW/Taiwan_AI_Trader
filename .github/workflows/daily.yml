@@ -180,9 +180,12 @@ jobs:
           d['符合'] &= g.jump.rolling(20).sum().droplevel(0)==0
           d['符合'] &= d.date>=pd.Timestamp(start)
           window=d[d.date>=pd.Timestamp(start)]
-          latest = d[(d.date==days[-1]) & d.符合]
+          # Check inclusive boundary, insufficient history and share-to-lot units.
+          sample=pd.DataFrame([(i,c,v) for c,v in [('a',999999),('b',1000000),('c',2000000)] for i in range(5) if c!='c' or i>0],columns=['date','code','volume'])
+          assert p0.liquid(pd.DataFrame({'code':list('abc')}),p0.volume5(sample,4)).code.tolist()==['b']
+          latest = p0.liquid(d[(d.date==days[-1]) & d.符合],p0.volume5(raw,last))
           summary = ['## 台股研究室 · Model A 歷史回測',
-              f'{start} 至 {last}，共 {len(period)} 個行情日、{window.code.nunique()} 個代號、{len(window):,} 筆日線。最近共同資料日符合策略 {len(latest)} 檔。',
+              f'{start} 至 {last}，共 {len(period)} 個行情日、{window.code.nunique()} 個代號、{len(window):,} 筆日線。最近共同資料日符合策略且五日均量 ≥ 1,000 張 {len(latest)} 檔。',
               f'上市低於 900 檔 {int((~coverage.TWSE_OK).sum())} 日，上櫃低於 700 檔 {int((~coverage.TPEX_OK).sum())} 日。已排除不足的市場當日資料，兩市場同時缺檔無法識別。',
               '異常日期 ' + (', '.join(coverage.index[~(coverage.TWSE_OK&coverage.TPEX_OK)]) or '無'),
               f'樣本外自 {cut:%Y-%m-%d} 起，訓練僅用此前出場的訊號。',
@@ -205,6 +208,8 @@ jobs:
               test = predict(train,t[t.date>=cut])
               scored = predict(t[t.出場日<days[-1]],latest)
               assert len(scored)==len(latest)
+              scored['五日均量張']=scored.code.map(latest.set_index('code')['五日均量張'])
+              assert scored['五日均量張'].ge(1000).all()
               scored.to_csv(out/f'candidates_{h}d.csv',index=False,encoding='utf-8-sig')
               detail = t.join(test[['LightGBM','XGBoost','模型分數']])
               detail['區段'] = np.select([detail.date>=cut,detail.出場日<cut],['樣本外','訓練'],'跨期')
@@ -218,10 +223,10 @@ jobs:
           common = results[20].index
           for h,t in results.items():
               metrics(h,'三組共同訊號',t.loc[common])
-          summary += ['', '### 最近共同資料日全部候選股（5 日模型）', '|代碼|市場|收盤|雙模型分數|\n|---|---|---:|---:|']
+          summary += ['', '### 最近共同資料日全部候選股（5 日模型）', '|代碼|市場|收盤|五日均量(張)|雙模型分數|\n|---|---|---:|---:|---:|']
           for _,r in candidates.iterrows():
               score = '訓練不足' if pd.isna(r.模型分數) else f'{r.模型分數:.2%}'
-              summary.append(f'|{r.code}|{r.market}|{r.close:.2f}|{score}|')
+              summary.append(f'|{r.code}|{r.market}|{r.close:.2f}|{r.五日均量張:,.1f}|{score}|')
           summary += ['', f'資料來源為臺灣證券交易所與證券櫃檯買賣中心，由 [TW Stock Data Release](https://github.com/yukishirotsubasa/tw-stock-data-release/releases/tag/daily-close-csv) 及 [tw-chip-open-data](https://github.com/88jiayu/tw-chip-open-data/tree/{source}) 彙整。模型分數未校準。']
           report = '\n\n'.join(summary).replace('|\n\n|','|\n|')
           (out/'report.md').write_text(report)
