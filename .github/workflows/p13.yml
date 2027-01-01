@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['p13.py', '.github/workflows/p13.yml']
+    paths: ['p13.py', 'discovery.py', '.github/workflows/p13.yml']
   schedule:
-    - cron: '30 16,20,0,4,8,13 * * *'
+    - cron: '30 */2 * * *'
 permissions:
   contents: write
 concurrency:
@@ -17,7 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      BATCH: ${{ github.event_name == 'schedule' && '9' || '3' }}
+      BATCH: '24'
+      SEARCH_SECONDS: '2400'
+      MAX_TRAIN_ROWS: '120000'
       OMP_NUM_THREADS: '2'
       OPENBLAS_NUM_THREADS: '1'
       PYTHONUNBUFFERED: '1'
@@ -44,6 +46,8 @@ jobs:
           gh api repos/yukishirotsubasa/tw-stock-data-release/releases/tags/daily-close-csv > release.json
           sed -i "s|^          meta = json.loads(fetch('https://api.github.com/repos/yukishirotsubasa/.*|          meta = json.loads(Path('release.json').read_text())|" .github/workflows/daily.yml
           grep -Fq "Path('release.json')" .github/workflows/daily.yml
+      - name: 交易模擬單元測試
+        run: P13_SELF_TEST=1 python p13.py
       - name: 歷史回測與模型驗收
         timeout-minutes: 54
         run: python p13.py
@@ -55,6 +59,8 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           python -c "import json,pathlib; assert json.load(open('progress.json'))['count']==len(pathlib.Path('trials.jsonl').read_text().splitlines())"
           git add progress.json trials.jsonl
+          if [ -d champions ]; then git add champions; fi
           git diff --cached --quiet && exit 0
           git commit -m 'Save P13 trials and validation progress'
           git push origin HEAD:p13-results
+
