@@ -1,0 +1,62 @@
+name: 台股日線研究 · 模型競賽
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['research.py', '.github/workflows/research.yml']
+  schedule:
+    - cron: '45 12 * * 1-5'
+    - cron: '15 20 * * 5'
+permissions:
+  contents: write
+concurrency:
+  group: daily-analysis
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      RETRAIN: ${{ github.event.schedule == '45 12 * * 1-5' && 'no' || 'yes' }}
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: 取得依賴與行情
+        run: |
+          git fetch --depth=1 origin signals
+          git worktree add --detach ledger FETCH_HEAD
+          python -m pip install -q -r requirements.txt 'optuna>=4,<5'
+          git clone --depth=1 --no-tags https://github.com/88jiayu/tw-chip-open-data.git market
+      - name: 核對限價成交與停損優先
+        run: |
+          python - <<'PY'
+          import numpy as np
+          from research import simulate, passed
+          bars=np.array([[100,101,99,100],[101,115,97,102],[105,106,102,105]],dtype=float)
+          limit=np.full((3,7),98.)
+          def test(e): return simulate(bars,np.array([0]),limit,1,e)[0]
+          assert np.isclose(test(2),102/98-1-.005)
+          assert np.isclose(test(6),-.005)
+          bars[1,2]=90
+          assert np.isclose(test(0),-.055)
+          bars[1,2]=99
+          assert np.isnan(test(2)) and not passed(dict(n=2))
+          PY
+      - name: 歷史回測與模型驗收
+        run: python research.py
+      - name: 發布研究結果
+        working-directory: ledger
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add research.json
+          git diff --cached --quiet && exit 0
+          git commit -m 'Update daily-bar research and holdout results'
+          git push origin HEAD:signals
