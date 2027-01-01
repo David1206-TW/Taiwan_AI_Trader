@@ -49,6 +49,13 @@ jobs:
           bars[1,2]=99
           assert np.isnan(test(2)) and not passed(dict(n=2))
           PY
+      - name: 讀取公開歷史行情檔清單
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/yukishirotsubasa/tw-stock-data-release/releases/tags/daily-close-csv > release.json
+          sed -i "s|^          meta = json.loads(fetch('https://api.github.com/repos/yukishirotsubasa/.*|          meta = json.loads(Path('release.json').read_text())|" .github/workflows/daily.yml
+          grep -Fq "Path('release.json')" .github/workflows/daily.yml
       - name: 歷史回測與模型驗收
         run: python research.py
       - name: 發布研究結果
