@@ -1,0 +1,60 @@
+name: P13 · 持續量價搜尋
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['p13.py', '.github/workflows/p13.yml']
+  schedule:
+    - cron: '30 16,20,0,4,8,13 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: p13-search
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BATCH: ${{ github.event_name == 'schedule' && '9' || '3' }}
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: 取得依賴與行情
+        run: |
+          if git ls-remote --exit-code --heads origin refs/heads/p13-results; then
+            git fetch --depth=1 origin p13-results
+            git worktree add --detach ledger FETCH_HEAD
+          else
+            git worktree add --orphan -b p13-results ledger
+          fi
+          python -m pip install -q -r requirements.txt 'optuna>=4,<5' 'catboost>=1.2.8,<2'
+          git clone --depth=1 --no-tags https://github.com/88jiayu/tw-chip-open-data.git market
+      - name: 讀取公開歷史行情檔清單
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/yukishirotsubasa/tw-stock-data-release/releases/tags/daily-close-csv > release.json
+          sed -i "s|^          meta = json.loads(fetch('https://api.github.com/repos/yukishirotsubasa/.*|          meta = json.loads(Path('release.json').read_text())|" .github/workflows/daily.yml
+          grep -Fq "Path('release.json')" .github/workflows/daily.yml
+      - name: 歷史回測與模型驗收
+        timeout-minutes: 54
+        run: python p13.py
+      - name: 發布研究結果
+        if: always() && hashFiles('ledger/progress.json') != ''
+        working-directory: ledger
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python -c "import json,pathlib; assert json.load(open('progress.json'))['count']==len(pathlib.Path('trials.jsonl').read_text().splitlines())"
+          git add progress.json trials.jsonl
+          git diff --cached --quiet && exit 0
+          git commit -m 'Save P13 trials and validation progress'
+          git push origin HEAD:p13-results
