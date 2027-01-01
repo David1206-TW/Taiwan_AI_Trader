@@ -20,7 +20,7 @@ def history():
     raw=env['raw']; cov=env['coverage']; last=env['last']
     days=sorted(cov.index)
     assert len(days)>=675 and (pd.Timestamp(last)-pd.Timestamp(days[0])).days>=1050, '歷史資料不足三年'
-    assert (cov.TWSE_OK & cov.TPEX_OK).mean()>=.98 and max(np.diff(pd.to_datetime(days)).days)<=16, '行情覆蓋異常'
+    assert (cov.TWSE_OK & cov.TPEX_OK).mean()>=.98 and max(np.diff(pd.to_datetime(days).values)/np.timedelta64(1,"D"))<=16, '行情覆蓋異常'
     print('History',days[0],last,len(days),flush=True)
     return raw[raw.date.isin(days)].reset_index(drop=True),days
 
