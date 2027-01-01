@@ -34,9 +34,13 @@ def check():
     assert trial(100,105,96)[0][0]==-1
     assert np.isclose(trial(90,99,88)[1][0],-.105)
 
-def design(df,days):
-    _,masks,_=signals(df,days)
-    old=np.zeros(len(df),bool); old[np.concatenate(masks)]=True
+def design(df,days,compute_labels=True):
+    old=np.zeros(len(df),bool)
+    if compute_labels:
+        _,masks,_=signals(df,days)
+        old[np.concatenate(masks)]=True
+    else:
+        df['t']=pd.Index(days).get_indexer(df.date)
     t=df.t.to_numpy(); g=df.code
     c,o,h,l,v=[df[k].astype(float) for k in ('close','open','high','low','volume')]
     lag=lambda x,n=1:x.groupby(g,sort=False).shift(n)
@@ -55,6 +59,8 @@ def design(df,days):
         for key,x in [('漲幅',ret),('相對強度',ret.groupby(t).rank(pct=True)),('均線乖離',c/a-1),('均線斜率',a/lag(a)-1),('距高點',c/hi-1),('距低點',c/lo-1),('量比',v/roll(v,n)),('波動',roll(r,n,'std')),('平均振幅',roll(amp,n)),('上漲比例',roll((r>0).astype(float),n))]: add(str(n)+'日'+key,x)
     X=np.column_stack(list(features.values())); assert np.isfinite(X).all()
     print('Feature matrix',X.shape,flush=True)
+    if not compute_labels:
+        return X,list(features),t[idx],g.to_numpy()[idx],idx
     ex,pnl,mark,buy=barriers(o.values,h.values,l.values,c.values,t,g.to_numpy())
     return X,list(features),*[x[idx] for x in (t,g.to_numpy(),old,ex,pnl,mark,buy,c.values)]
 
@@ -103,3 +109,4 @@ def run():
     print('Selected',winner,'qualified',report['qualified'],flush=True)
 
 if __name__=='__main__': run()
+
